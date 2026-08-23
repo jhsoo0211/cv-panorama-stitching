@@ -5,9 +5,15 @@ __pycache__/
 # Generated documents and archives
 *.docx
 *.zip
+!docs/panorama-stitching-report.docx
 
 # Generated panorama outputs
 result_*.jpg
+/results.json
+
+# Superseded local working notes/scripts (kept locally, not canonical)
+/implementation_plan.md
+/update_docx.py
 
 # Input images are kept for reproducibility. Uncomment to keep them local only.
 # input_*.jpg

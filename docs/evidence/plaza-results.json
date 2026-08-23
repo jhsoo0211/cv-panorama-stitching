@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "run": {
+    "date": "2026-08-23",
+    "timezone": "Asia/Seoul",
+    "algorithm_commit": "488411f",
+    "input_commit": "01cedbc",
+    "elapsed_seconds": 57.2,
+    "opencv_version": "5.0.0",
+    "numpy_version": "2.4.6",
+    "tests_passed": 7
+  },
+  "input": {
+    "count": 5,
+    "width": 1280,
+    "height": 960,
+    "sha256": {
+      "input_1.jpg": "e87aab32f25a146ba61dd384f7212625eacba52b4152f1c2eae02a2eabd30713",
+      "input_2.jpg": "1add204693a0641aa5bf57609a338e6472b1ac2ba1c8045e6f2156b861a6e278",
+      "input_3.jpg": "ab3b42681f1f88636d9f16795af6f459abf32bed6e5eb0a84f2f7e0e87ef4bc5",
+      "input_4.jpg": "363c670f88e90aaffb8548921d0945eeb5bcf474dbd005be6a66d2afd2f129b8",
+      "input_5.jpg": "65a8bf44d2df6b1821894e3d654ed2a66889531620bf8b662e617f93f363b170"
+    }
+  },
+  "config": {
+    "focal_mm_candidates": [24, 28, 35],
+    "ransac_reprojection_threshold_px": 2.5,
+    "max_canvas_pixels": 10000000,
+    "blend_bands": 6,
+    "crop_min_area_retention_percent": 55,
+    "crop_min_height_retention_percent": 60
+  },
+  "candidates": {
+    "24": {
+      "f_px": 853.3,
+      "canvas": [2648, 1122],
+      "output": [1842, 845],
+      "score": 0.7644,
+      "inliers": 8844,
+      "fill_percent": 99.82,
+      "sharpness_normalized": 1.0,
+      "geometric_consistency": 0.827,
+      "area_retention_percent": 52.39,
+      "width_retention_percent": 69.56,
+      "best": false
+    },
+    "28": {
+      "f_px": 995.6,
+      "canvas": [3138, 1294],
+      "output": [2713, 890],
+      "score": 0.7765,
+      "inliers": 8208,
+      "fill_percent": 99.89,
+      "sharpness_normalized": 1.0,
+      "geometric_consistency": 0.407,
+      "area_retention_percent": 59.46,
+      "width_retention_percent": 86.46,
+      "best": true
+    },
+    "35": {
+      "f_px": 1244.4,
+      "canvas": [4349, 1924],
+      "output": [4044, 1013],
+      "score": 0.7282,
+      "inliers": 9137,
+      "fill_percent": 96.81,
+      "sharpness_normalized": 1.0,
+      "geometric_consistency": 0.0,
+      "area_retention_percent": 48.96,
+      "width_retention_percent": 92.99,
+      "best": false
+    }
+  },
+  "best": {
+    "focal_mm": 28,
+    "file": "docs/assets/plaza-panorama.jpg",
+    "sha256": "3fd569331a01b9ba5599e8be3eb0144281d684c22bc1a974ae4e1f123915352e"
+  }
+}
