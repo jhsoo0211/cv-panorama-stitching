@@ -27,7 +27,7 @@ import numpy as np
 import cv2
 
 # ============================= CONFIG =============================
-FOCAL_MM_CANDIDATES = [28, 35, 50]            # 35mm 환산 초점거리 후보 (EXIF 없을 때 fallback)
+FOCAL_MM_CANDIDATES = [24, 28, 35]            # 35mm 환산 초점거리 후보 (EXIF 없을 때 fallback)
 RATIO_THRESHOLD = 0.75                     # Lowe's ratio test threshold (P02)
 RANSAC_REPROJ_THRESHOLD = 2.5             # RANSAC reprojection threshold (px) -- 정밀 inlier 선택
 MIN_MATCH_COUNT = 10                       # 최소 매칭 수
@@ -35,6 +35,10 @@ SENSOR_WIDTH_MM = 36.0                     # full-frame 센서 폭 (mm)
 MAX_CANVAS_DIM = 15000                     # 캔버스 최대 크기 제한 (px) -- 5장 스티칭 허용
 MAX_CANVAS_PIXELS = 10_000_000             # 합성 메모리 예산: float pyramid 기준 약 1,000만 px
 CROP_ROW_VALID_RATIO = 0.85               # 상하 트림 -- 행별 유효 픽셀 비율 임계값 (완화)
+CROP_MASK_THRESHOLD = 10                  # JPEG ringing/미세 노이즈를 배경으로 처리하는 밝기 임계값
+CROP_CLOSE_KERNEL = 15                    # 유효 영역 내부의 작은 구멍을 메우는 morphology kernel
+MIN_CROP_AREA_RETENTION = 0.55            # LIR crop이 bounding rect 면적의 최소 55%를 보존
+MIN_CROP_HEIGHT_RETENTION = 0.60          # LIR crop이 bounding rect 높이의 최소 60%를 보존
 FALLBACK_AFFINE_RATIO = 0.3               # Similarity inlier 비율 < 이 값 → fallback 진입
 FALLBACK_HOMOGRAPHY_MIN_RATIO = 0.5      # Homography 채택 조건 ①: inlier/n_matches ≥ 이 값
 FALLBACK_HOMOGRAPHY_MARGIN = 1.3         # Homography 채택 조건 ②: inlier ≥ best_ic × 이 값
@@ -48,6 +52,7 @@ UNSHARP_AMOUNT = 0.0                      # Unsharp Masking 강도 (0=OFF -- 원
 UNSHARP_SIGMA = 1.5                       # Unsharp Masking 가우시안 시그마
 BILATERAL_D = 0                           # Bilateral filter diameter (0=OFF -- 원본 화질 유지)
 BILATERAL_SIGMA_COLOR = 50                # Bilateral 색상 공간 시그마
+INLIER_SATURATION_PER_PAIR = 1000         # 매칭 수 점수를 0~1로 제한하는 pair별 포화 기준
 BILATERAL_SIGMA_SPACE = 50                # Bilateral 좌표 공간 시그마
 SATURATION_BOOST = 1.0                    # 채도 boost (1.0=OFF -- 원본 색감 유지)
 GAIN_CLIP_MIN = 0.80                      # Gain compensation 하한 -- 확장
@@ -910,46 +915,68 @@ def find_largest_inscribed_rect(mask):
     return best_rect
 
 
+def is_crop_retention_acceptable(lir_size, bounding_size):
+    """Return whether an inscribed crop removes borders without discarding too much content."""
+    lir_w, lir_h = lir_size
+    bound_w, bound_h = bounding_size
+    if min(lir_w, lir_h, bound_w, bound_h) <= 0:
+        return False
+
+    area_retention = (lir_w * lir_h) / (bound_w * bound_h)
+    height_retention = lir_h / bound_h
+    return (
+        lir_w > 100
+        and lir_h > 100
+        and area_retention >= MIN_CROP_AREA_RETENTION
+        and height_retention >= MIN_CROP_HEIGHT_RETENTION
+    )
+
+
 def crop_black_borders(panorama):
     """
-    검은 여백 제거:
-      1) 그레이스케일 → threshold → non-zero 영역의 bounding rect
-      2) Largest inscribed rectangle -- 곡선 경계에서도 최적 직사각형 추출
-      3) 상하 추가 트림: 행별 유효 픽셀 비율 < CROP_ROW_VALID_RATIO 인 상·하단 행 제거
+    Remove curved black borders while preserving a useful amount of scene content.
+
+    Small dark holes inside the scene are closed before finding the largest
+    inscribed rectangle (LIR). The LIR is only accepted when it satisfies area
+    and height retention guardrails; otherwise a conservative row trim is used.
     """
     gray = cv2.cvtColor(panorama, cv2.COLOR_BGR2GRAY)
-    _, thresh = cv2.threshold(gray, 1, 255, cv2.THRESH_BINARY)
+    _, thresh = cv2.threshold(gray, CROP_MASK_THRESHOLD, 255, cv2.THRESH_BINARY)
 
-    # 1단계: non-zero column/row 범위 (기본 bounding rect)
-    coords = cv2.findNonZero(thresh)
+    kernel = np.ones((CROP_CLOSE_KERNEL, CROP_CLOSE_KERNEL), np.uint8)
+    valid_mask = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, kernel)
+
+    coords = cv2.findNonZero(valid_mask)
     if coords is None:
         print("  [경고] 유효 픽셀 없음 -- crop 생략")
         return panorama
 
     x_br, y_br, w_br, h_br = cv2.boundingRect(coords)
-    cropped = panorama[y_br:y_br+h_br, x_br:x_br+w_br]
+    cropped = panorama[y_br:y_br + h_br, x_br:x_br + w_br]
+    mask_cropped = valid_mask[y_br:y_br + h_br, x_br:x_br + w_br]
 
-    # 2단계: Largest inscribed rectangle
-    gray_cropped = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY)
-    mask_cropped = (gray_cropped > 1).astype(np.uint8)
+    lir_x, lir_y, lir_w, lir_h = find_largest_inscribed_rect(
+        (mask_cropped > 0).astype(np.uint8)
+    )
 
-    lir_x, lir_y, lir_w, lir_h = find_largest_inscribed_rect(mask_cropped)
-    lir_area = lir_w * lir_h
-    br_area = w_br * h_br
-
-    # LIR이 bounding rect의 70% 이상 면적이면 LIR 사용 (그렇지 않으면 기존 방식)
-    if lir_area >= br_area * 0.70 and lir_w > 100 and lir_h > 100:
-        cropped = cropped[lir_y:lir_y+lir_h, lir_x:lir_x+lir_w]
-        print(f"  [G] LIR Crop: {panorama.shape[1]}x{panorama.shape[0]} → {lir_w}x{lir_h}")
+    if is_crop_retention_acceptable((lir_w, lir_h), (w_br, h_br)):
+        cropped = cropped[lir_y:lir_y + lir_h, lir_x:lir_x + lir_w]
+        area_retention = (lir_w * lir_h) / (w_br * h_br)
+        print(
+            f"  [G] LIR Crop: {panorama.shape[1]}x{panorama.shape[0]} → "
+            f"{lir_w}x{lir_h} (면적 보존 {area_retention:.1%})"
+        )
     else:
-        # 3단계: 상하 추가 트림 -- 유효 픽셀 비율이 낮은 행 제거
-        row_valid = np.mean(gray_cropped > 0, axis=1)
+        row_valid = np.mean(mask_cropped > 0, axis=1)
         valid_rows = np.where(row_valid >= CROP_ROW_VALID_RATIO)[0]
         if len(valid_rows) > 0:
             top = valid_rows[0]
             bottom = valid_rows[-1] + 1
             cropped = cropped[top:bottom, :]
-        print(f"  [G] Crop 완료: {panorama.shape[1]}x{panorama.shape[0]} → {cropped.shape[1]}x{cropped.shape[0]}")
+        print(
+            f"  [G] 보존형 Crop: {panorama.shape[1]}x{panorama.shape[0]} → "
+            f"{cropped.shape[1]}x{cropped.shape[0]}"
+        )
 
     return cropped
 
@@ -991,18 +1018,28 @@ def compute_geometric_consistency(global_H, image_shapes):
     return score
 
 
-def evaluate_result(panorama, inlier_counts, global_H=None, image_shapes=None):
+def evaluate_result(
+    panorama,
+    inlier_counts,
+    global_H=None,
+    image_shapes=None,
+    source_shape=None,
+):
     """
-    평가 지표 (리밸런싱):
-      1) RANSAC inlier 합계 (정규화, 25%)  -- 기존 50%에서 축소
-      2) Crop 후 유효 픽셀 비율 + fill penalty (20%)
-      3) 선명도: 유효 픽셀의 Laplacian 분산 (35%)  -- 기존 30%에서 강화
-      4) Geometric consistency (20%)  -- 신규 추가
+    Bounded quality score for selecting a focal-length candidate:
+      1) saturated RANSAC inlier score (15%)
+      2) valid-pixel fill score (15%)
+      3) sharpness (15%)
+      4) geometric consistency (10%)
+      5) post-crop area retention (20%)
+      6) post-crop horizontal retention (25%)
     """
     gray = cv2.cvtColor(panorama, cv2.COLOR_BGR2GRAY)
     fill_ratio = np.mean(gray > 0)
     total_inliers = sum(inlier_counts)
-    inlier_norm = total_inliers / max(1, len(inlier_counts) * 100)
+    pair_count = max(1, len(inlier_counts))
+    inlier_scale = pair_count * INLIER_SATURATION_PER_PAIR
+    inlier_norm = total_inliers / (total_inliers + inlier_scale)
 
     # 선명도: 유효 픽셀 영역의 Laplacian 분산
     lap = cv2.Laplacian(gray, cv2.CV_64F)
@@ -1015,15 +1052,36 @@ def evaluate_result(panorama, inlier_counts, global_H=None, image_shapes=None):
     if global_H is not None and image_shapes is not None:
         geometric = compute_geometric_consistency(global_H, image_shapes)
 
+    area_retention = 1.0
+    width_retention = 1.0
+    if source_shape is not None:
+        source_h, source_w = source_shape[:2]
+        output_h, output_w = panorama.shape[:2]
+        if source_h > 0 and source_w > 0:
+            area_retention = min(
+                (output_h * output_w) / (source_h * source_w),
+                1.0,
+            )
+            width_retention = min(output_w / source_w, 1.0)
+
     # fill 98% 미만이면 패널티 (black border 이 많은 결과 억제)
     fill_penalty = 1.0 if fill_ratio >= 0.98 else fill_ratio / 0.98
 
-    # 리밸런싱된 점수: sharpness 강화, inlier 축소, geometric 추가
-    score = (0.25 * inlier_norm
-             + 0.20 * fill_ratio * fill_penalty
-             + 0.35 * sharpness_norm
-             + 0.20 * geometric)
-    return score, total_inliers, fill_ratio, sharpness_norm, geometric
+    score = (0.15 * inlier_norm
+             + 0.15 * fill_ratio * fill_penalty
+             + 0.15 * sharpness_norm
+             + 0.10 * geometric
+             + 0.20 * area_retention
+             + 0.25 * width_retention)
+    return (
+        score,
+        total_inliers,
+        fill_ratio,
+        sharpness_norm,
+        geometric,
+        area_retention,
+        width_retention,
+    )
 
 
 # =====================================================================
@@ -1087,7 +1145,8 @@ def main():
         focal_candidates = FOCAL_MM_CANDIDATES
         print(f"  [EXIF] EXIF 없음 → fallback 후보: {focal_candidates}")
 
-    results = {}  # f_mm → (panorama, score, inliers, fill, sharpness, geometric)
+    # f_mm → (panorama, score, inliers, fill, sharpness, geometric, area retention, width retention)
+    results = {}
 
     for f_idx, f_mm in enumerate(focal_candidates):
         print(f"\n{'─' * 60}")
@@ -1175,6 +1234,7 @@ def main():
         # ---- F. 합성 (backward warp + histogram matching + gain compensation + multi-band blending) ----
         print(f"  [F] 합성 시작...")
         panorama = composite_panorama(warped_images, global_H, canvas_size)
+        composite_shape = panorama.shape
         debug_show(f"Composite (f={f_mm}mm)", panorama)
 
         # ---- G. Crop ----
@@ -1185,32 +1245,60 @@ def main():
         panorama = apply_final_postprocess(panorama)
 
         # ---- 평가 (geometric consistency 포함) ----
-        score, total_inliers, fill_ratio, sharpness_norm, geometric = evaluate_result(
-            panorama, inlier_counts, global_H, image_shapes
+        (
+            score,
+            total_inliers,
+            fill_ratio,
+            sharpness_norm,
+            geometric,
+            area_retention,
+            width_retention,
+        ) = evaluate_result(
+            panorama,
+            inlier_counts,
+            global_H,
+            image_shapes,
+            source_shape=composite_shape,
         )
 
         # ---- 저장 ----
         out_path = os.path.join(base_dir, f"result_f{f_mm}.jpg")
         cv2.imwrite(out_path, panorama, [cv2.IMWRITE_JPEG_QUALITY, 97])
         print(f"  [H] 저장: {os.path.basename(out_path)}  ({panorama.shape[1]}x{panorama.shape[0]})")
-        print(f"       Score={score:.4f}  Inliers={total_inliers}  Fill={fill_ratio:.2%}  Sharp={sharpness_norm:.3f}  Geo={geometric:.3f}")
+        print(
+            f"       Score={score:.4f}  Inliers={total_inliers}  Fill={fill_ratio:.2%}  "
+            f"Sharp={sharpness_norm:.3f}  Geo={geometric:.3f}  "
+            f"RetA={area_retention:.2%}  RetW={width_retention:.2%}"
+        )
 
-        results[f_mm] = (panorama, score, total_inliers, fill_ratio, sharpness_norm, geometric)
+        results[f_mm] = (
+            panorama,
+            score,
+            total_inliers,
+            fill_ratio,
+            sharpness_norm,
+            geometric,
+            area_retention,
+            width_retention,
+        )
 
     # ---- Best 선택 + result_panorama.jpg 저장 ----
     print(f"\n{'=' * 60}")
     print(f"  결과 요약")
     print(f"{'=' * 60}")
-    print(f"  {'f_mm':>6}  {'Score':>8}  {'Inliers':>8}  {'Fill':>8}  {'Sharp':>7}  {'Geo':>5}")
-    print(f"  {'─'*6}  {'─'*8}  {'─'*8}  {'─'*8}  {'─'*7}  {'─'*5}")
+    print(f"  {'f_mm':>6}  {'Score':>8}  {'Inliers':>8}  {'Fill':>8}  {'Geo':>5}  {'RetA':>7}  {'RetW':>7}")
+    print(f"  {'─'*6}  {'─'*8}  {'─'*8}  {'─'*8}  {'─'*5}  {'─'*7}  {'─'*7}")
 
     best_mm = None
     best_score = -1
-    for f_mm, (pano, score, inliers, fill, sharp, geo) in results.items():
+    for f_mm, (pano, score, inliers, fill, sharp, geo, ret_area, ret_width) in results.items():
         if score > best_score:
             best_score = score
             best_mm = f_mm
-        print(f"  {f_mm:>4}mm  {score:>8.4f}  {inliers:>8}  {fill:>7.2%}  {sharp:>7.3f}  {geo:>5.3f}")
+        print(
+            f"  {f_mm:>4}mm  {score:>8.4f}  {inliers:>8}  {fill:>7.2%}  "
+            f"{geo:>5.3f}  {ret_area:>6.2%}  {ret_width:>6.2%}"
+        )
 
     if best_mm is not None:
         best_pano = results[best_mm][0]
@@ -1224,13 +1312,16 @@ def main():
     print(f"\n{'='*60}")
     print("  [보고서 기입용] 표 1 - 초점거리별 결과")
     print(f"{'='*60}")
-    print(f"  {'f(mm)':>6} {'f_px':>9} {'Score':>9} {'Inliers':>9} {'Fill(%)':>9} {'Sharp':>7} {'Geo':>5}")
+    print(f"  {'f(mm)':>6} {'f_px':>9} {'Score':>9} {'Inliers':>9} {'Fill(%)':>9} {'Geo':>5} {'RetA':>7} {'RetW':>7}")
     for f_mm in focal_candidates:
         if f_mm not in results:
             continue
         f_px = img_w * f_mm / SENSOR_WIDTH_MM
-        _, score, inliers, fill, sharp, geo = results[f_mm]
-        print(f"  {f_mm:>6} {f_px:>9.1f} {score:>9.4f} {inliers:>9} {fill*100:>8.2f} {sharp:>7.3f} {geo:>5.3f}")
+        _, score, inliers, fill, sharp, geo, ret_area, ret_width = results[f_mm]
+        print(
+            f"  {f_mm:>6} {f_px:>9.1f} {score:>9.4f} {inliers:>9} "
+            f"{fill*100:>8.2f} {geo:>5.3f} {ret_area:>6.2%} {ret_width:>6.2%}"
+        )
     if best_mm is not None:
         print(f"\n  분석(1) Best 초점거리 = {best_mm}mm,  Inlier 합계 = {results[best_mm][2]}")
     print(f"{'='*60}")
@@ -1242,7 +1333,7 @@ def main():
         if f_mm not in results:
             continue
         f_px = img_w * f_mm / SENSOR_WIDTH_MM
-        _, score, inliers, fill, sharp, geo = results[f_mm]
+        _, score, inliers, fill, sharp, geo, ret_area, ret_width = results[f_mm]
         results_data[str(f_mm)] = {
             "f_px": round(f_px, 1),
             "score": round(score, 4),
@@ -1250,6 +1341,8 @@ def main():
             "fill": round(fill * 100, 2),
             "sharp": round(sharp, 3),
             "geo": round(geo, 3),
+            "area_retention": round(ret_area * 100, 2),
+            "width_retention": round(ret_width * 100, 2),
             "best": f_mm == best_mm
         }
     results_data["best_mm"] = best_mm

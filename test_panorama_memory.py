@@ -60,6 +60,40 @@ class PanoramaMemoryTests(unittest.TestCase):
         self.assertTrue(stitcher.is_canvas_within_memory_budget((1924, 4349)))
         self.assertFalse(stitcher.is_canvas_within_memory_budget((3829, 7574)))
 
+    def test_crop_retention_guard_accepts_balanced_and_rejects_shallow_crop(self):
+        self.assertTrue(stitcher.is_crop_retention_acceptable((800, 700), (1000, 900)))
+        self.assertFalse(stitcher.is_crop_retention_acceptable((900, 400), (1000, 900)))
+
+    def test_evaluation_score_is_bounded_and_rewards_geometric_consistency(self):
+        panorama = np.full((80, 160, 3), 127, dtype=np.uint8)
+        inliers = [10_000, 10_000, 10_000, 10_000]
+        shapes = [panorama.shape] * 5
+        identity = [np.eye(3, dtype=np.float64) for _ in range(5)]
+        distorted = [np.diag([4.0, 4.0, 1.0]) for _ in range(5)]
+
+        good_score, *_ = stitcher.evaluate_result(panorama, inliers, identity, shapes)
+        bad_score, *_ = stitcher.evaluate_result(panorama, inliers, distorted, shapes)
+
+        self.assertGreaterEqual(good_score, 0.0)
+        self.assertLessEqual(good_score, 1.0)
+        self.assertGreater(good_score, bad_score)
+
+        retained_score, *_ = stitcher.evaluate_result(
+            panorama,
+            inliers,
+            identity,
+            shapes,
+            source_shape=panorama.shape,
+        )
+        cropped_score, *_ = stitcher.evaluate_result(
+            panorama,
+            inliers,
+            identity,
+            shapes,
+            source_shape=(160, 320, 3),
+        )
+        self.assertGreater(retained_score, cropped_score)
+
 
 if __name__ == "__main__":
     unittest.main()
