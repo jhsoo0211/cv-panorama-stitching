@@ -1,5 +1,9 @@
 # Memory-Bounded Panorama Stitching
 
+<p align="center">
+  <img src="docs/assets/intro.svg" alt="Memory-Bounded Panorama Stitching 소개 애니메이션" width="100%">
+</p>
+
 **원통 투영, SIFT/RANSAC 정합, 6-band 멀티밴드 블렌딩을 연결한 재현 가능한 OpenCV 파노라마 파이프라인**
 
 좌→우로 촬영한 5장의 1280×960 이미지를 하나의 파노라마로 합성합니다. 비정상적으로 큰 캔버스를 합성 전에 거부하는 **1,000만 픽셀 메모리 예산**, 내용 보존형 크롭, 0~1 범위의 품질 점수와 회귀 테스트를 함께 제공합니다.
