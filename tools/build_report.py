@@ -285,7 +285,7 @@ def build_report(results_path: Path, evidence_path: Path, output_path: Path, pre
     meta = document.add_paragraph()
     meta.alignment = WD_ALIGN_PARAGRAPH.CENTER
     meta.paragraph_format.space_after = Pt(8)
-    run = meta.add_run("컴퓨터비전  |  202315055 정현수  |  검증일 2026-08-23")
+    run = meta.add_run("컴퓨터비전  |  정현수  |  검증일 2026-08-23")
     set_run_font(run, size=8.5, color=MUTED)
 
     metrics = document.add_table(rows=1, cols=3)
